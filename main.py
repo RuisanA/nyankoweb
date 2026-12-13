@@ -194,6 +194,9 @@ app.config["SESSION_COOKIE_NAME"] = "autocat_session"
 app.config["SESSION_COOKIE_PATH"] = "/"
 # 失敗時の復旧データ暗号化にだけ使用する。会員・管理機能とは独立した内部用設定。
 ADMIN_SNAPSHOT_KEY = os.getenv("ADMIN_SNAPSHOT_KEY", "")
+# Discord Botからの内部API呼び出し専用の共有シークレット。
+# Web UI用の既存APIとは分離し、Botの呼び出し元だけを認証する。
+BOT_API_KEY = os.getenv("BOT_API_KEY", "")
 
 
 # =====================
@@ -3857,6 +3860,21 @@ def apply_daiko_segment(save, selected_items: list, char_list: list, custom_amou
             applied_logs.append("メダル")
         except Exception as e: print(f"[ERROR] medals_all: {e}")
 
+    if "item_pack" in selected_items:
+        try:
+            item_pack = getattr(save, "item_pack", None)
+            purchases = getattr(getattr(item_pack, "purchases", None), "purchases", {})
+            changed = 0
+            for purchase_set in purchases.values():
+                for pack in getattr(purchase_set, "purchases", {}).values():
+                    if not getattr(pack, "purchased", False):
+                        pack.purchased = True
+                        changed += 1
+            if item_pack is not None and hasattr(item_pack, "three_days_started"):
+                item_pack.three_days_started = False
+            applied_logs.append(f"アイテムパック({changed}件)")
+        except Exception as e: print(f"[ERROR] item_pack: {e}")
+
     if "skip_tutorial" in selected_items:
         try: save.story.clear_tutorial(save); applied_logs.append("チュートリアル")
         except Exception as e: print(f"[ERROR] skip_tutorial: {e}")
@@ -4789,6 +4807,16 @@ def _discard_unstarted_job(job_id: str) -> None:
         pass
 
 
+def _require_bot_api_key():
+    """Discord Bot専用APIの共有シークレットを検証する。"""
+    if not BOT_API_KEY:
+        return jsonify({"error": "BOT_API_KEY is not configured"}), 503
+    supplied = request.headers.get("X-Bot-API-Key", "")
+    if not supplied or not secrets.compare_digest(supplied, BOT_API_KEY):
+        return jsonify({"error": "unauthorized"}), 401
+    return None
+
+
 @app.route("/api/run_daiko", methods=["POST"])
 def api_run_daiko():
     data = request.get_json(silent=True)
@@ -4986,6 +5014,32 @@ def api_job_status(job_id):
         return jsonify({"error": "unauthorized"}), 403
     job.pop("job_access_hash", None)
     return jsonify(job)
+
+
+# BotはWeb UI向けのエンドポイントを直接公開せず、この認証済み入口だけを使う。
+# 実処理は既存のジョブ実装を再利用するため、Web版とBot版で結果がずれない。
+@app.route("/api/bot/run_daiko", methods=["POST"])
+def api_bot_run_daiko():
+    auth_error = _require_bot_api_key()
+    if auth_error:
+        return auth_error
+    return api_run_daiko()
+
+
+@app.route("/api/bot/run_clone", methods=["POST"])
+def api_bot_run_clone():
+    auth_error = _require_bot_api_key()
+    if auth_error:
+        return auth_error
+    return api_run_clone()
+
+
+@app.route("/api/bot/job/<job_id>")
+def api_bot_job_status(job_id):
+    auth_error = _require_bot_api_key()
+    if auth_error:
+        return auth_error
+    return api_job_status(job_id)
 
 
 @app.route("/api/char_dict")
