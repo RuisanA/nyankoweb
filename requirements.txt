@@ -1,0 +1,7 @@
+bcsfe
+flask
+dotenv
+beautifulsoup4
+cryptography
+requests
+curl-cffi
